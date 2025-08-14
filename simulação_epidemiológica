@@ -1,0 +1,192 @@
+import numpy as np
+import tkinter as tk
+import matplotlib.pyplot as plt
+from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
+
+
+M, N = 40, 40  
+dias = 14       
+pop_total = 150000
+
+# Probabilidades de inundação por nível
+prob_nivel = {0:0.5, 1:0.2, 2:0.0} 
+
+# População por célula
+pop_celula = pop_total / (M*N)
+
+# SIR 
+T_inf = 10
+R0 = 2.0
+gamma = 1/T_inf
+beta0 = R0 * gamma
+m = 3.0  # fator de amplificação durante alagamentos
+
+num_celulas = M*N
+num_baixas = int(0.4*num_celulas)
+num_medias = int(0.3*num_celulas)
+num_altas = num_celulas - num_baixas - num_medias
+niveis = np.array([0]*num_baixas + [1]*num_medias + [2]*num_altas)
+np.random.shuffle(niveis)
+matriz_nivel = niveis.reshape(M,N)
+
+matriz_alagada = np.zeros((M,N), dtype=int)
+dias_alagada = np.zeros((M,N), dtype=int)
+
+# Inicialização SIR por célula
+S_celula = np.full((M,N), pop_celula)
+I_celula = np.zeros((M,N))
+R_celula = np.zeros((M,N))
+primeiros_infectados_gerados = False
+
+def vizinhos(i,j,M,N):
+    viz = []
+    for di in [-1,0,1]:
+        for dj in [-1,0,1]:
+            if di==0 and dj==0:
+                continue
+            ni, nj = i+di, j+dj
+            if 0<=ni<M and 0<=nj<N:
+                viz.append((ni,nj))
+    return viz
+
+
+root = tk.Tk()
+root.title("Simulação Hidrológica + Epidemia")
+
+
+frame_canvas = tk.Frame(root)
+frame_canvas.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+
+scroll_x = tk.Scrollbar(frame_canvas, orient=tk.HORIZONTAL)
+scroll_x.pack(side=tk.BOTTOM, fill=tk.X)
+scroll_y = tk.Scrollbar(frame_canvas, orient=tk.VERTICAL)
+scroll_y.pack(side=tk.RIGHT, fill=tk.Y)
+
+canvas = tk.Canvas(frame_canvas, width=600, height=600,
+                   xscrollcommand=scroll_x.set, yscrollcommand=scroll_y.set)
+canvas.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+
+scroll_x.config(command=canvas.xview)
+scroll_y.config(command=canvas.yview)
+
+cell_size = 15
+rects = [[canvas.create_rectangle(j*cell_size,i*cell_size,
+                                  (j+1)*cell_size,(i+1)*cell_size,
+                                  fill="white", outline="gray")
+          for j in range(N)] for i in range(M)]
+canvas.config(scrollregion=(0,0,N*cell_size,M*cell_size))
+
+fig, ax = plt.subplots(figsize=(4,4))
+ax.set_xlim(0,dias)
+ax.set_ylim(0,1)
+ax.set_xlabel("Dias")
+ax.set_ylabel("Frações")
+ax.set_title("Evolução SIR (fração da população)")
+line_S, = ax.plot([],[], label="Suscetíveis")
+line_I, = ax.plot([],[], label="Infectados")
+line_R, = ax.plot([],[], label="Recuperados")
+ax.legend()
+
+canvas_fig = FigureCanvasTkAgg(fig, master=root)
+canvas_fig.get_tk_widget().pack(side=tk.RIGHT, fill=tk.BOTH, expand=True)
+
+def atualizar_canvas():
+    for i in range(M):
+        for j in range(N):
+            if I_celula[i,j]>0:
+                cor = "red" 
+            elif matriz_alagada[i,j]==1:
+                cor = "blue"
+            else:
+                cor = "white"
+            canvas.itemconfig(rects[i][j], fill=cor)
+    root.update_idletasks()
+
+
+dia_atual = 0
+hist_S, hist_I, hist_R = [], [], []
+
+def proximo_dia():
+    global matriz_alagada, dias_alagada, dia_atual
+    global S_celula, I_celula, R_celula, primeiros_infectados_gerados
+
+    if dia_atual > dias-1:
+        print("Simulação terminou!")
+        return
+
+
+    nova_alagada = matriz_alagada.copy()
+    for i in range(M):
+        for j in range(N):
+            if matriz_alagada[i,j]==1:
+                dias_alagada[i,j] += 1
+            if matriz_alagada[i,j]==0 and matriz_nivel[i,j]!=2:
+                if np.random.rand() < prob_nivel[matriz_nivel[i,j]]:
+                    nova_alagada[i,j]=1
+            if matriz_alagada[i,j]==1 and dias_alagada[i,j]>=1:
+                for vi,vj in vizinhos(i,j,M,N):
+                    if matriz_alagada[vi,vj]==0 and matriz_nivel[vi,vj]!=2:
+                        if np.random.rand() < prob_nivel[matriz_nivel[vi,vj]]:
+                            nova_alagada[vi,vj]=1
+    matriz_alagada = nova_alagada
+
+    if not primeiros_infectados_gerados and dia_atual >= 1:
+        alagadas = np.argwhere(matriz_alagada==1)
+        num_pz = min(5, len(alagadas))  # até 5 pacientes zero
+        for _ in range(num_pz):
+            i0,j0 = alagadas[np.random.randint(len(alagadas))]
+            I_celula[i0,j0] = 1
+            S_celula[i0,j0] -= 1
+            print(f"Paciente zero gerado na célula ({i0},{j0}) no dia {dia_atual}")
+        primeiros_infectados_gerados = True
+
+   
+    I_nova = I_celula.copy()
+    for i in range(M):
+        for j in range(N):
+            if matriz_alagada[i,j]==1:
+                beta_t = beta0 * m
+            else:
+                beta_t = 0
+
+            #Infecção dentro da célula
+            new_infect = beta_t * S_celula[i,j] * I_celula[i,j] / pop_celula
+            #Infecção por vizinhos
+            for vi,vj in vizinhos(i,j,M,N):
+                if matriz_alagada[vi,vj]==1:
+                    new_infect += beta_t * S_celula[i,j] * I_celula[vi,vj] / pop_celula
+
+            new_recov = gamma * I_celula[i,j]
+
+            S_celula[i,j] -= new_infect
+            I_nova[i,j] += new_infect - new_recov
+            R_celula[i,j] += new_recov
+
+    I_celula[:,:] = I_nova
+
+    
+    S_total = np.sum(S_celula)/pop_total
+    I_total = np.sum(I_celula)/pop_total
+    R_total = np.sum(R_celula)/pop_total
+    hist_S.append(S_total)
+    hist_I.append(I_total)
+    hist_R.append(R_total)
+
+
+    line_S.set_data(range(dia_atual+1), hist_S)
+    line_I.set_data(range(dia_atual+1), hist_I)
+    line_R.set_data(range(dia_atual+1), hist_R)
+    ax.relim()
+    ax.autoscale_view()
+    canvas_fig.draw()
+
+    dia_atual += 1
+    F_pi = np.sum(matriz_alagada)/(M*N)
+    print(f"Dia {dia_atual}: Fração inundada = {F_pi:.2f}, Fração infectada = {I_total:.5f}")
+    atualizar_canvas()
+
+#Botão para próximo dia
+botao = tk.Button(root, text="Próximo Dia", command=proximo_dia)
+botao.pack(pady=10)
+
+root.mainloop()
